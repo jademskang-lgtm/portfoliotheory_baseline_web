@@ -100,6 +100,41 @@ def get_us_stock_list():
     df['Display'] = df['Industry'] + " | " + df['Symbol'] + " - " + df['Name']
     return df[['Display', 'Symbol', 'Name']]
 
+import FinanceDataReader as fdr
+
+def get_kospi_100_list():
+    """
+    Fetches KOSPI 100 tickers using FinanceDataReader.
+    """
+    try:
+        # FDR 'KOSPI' listing usually provides 'Marcap'. Sort and take top 100.
+        df = fdr.StockListing('KOSPI')
+        if 'Marcap' in df.columns:
+            df = df.sort_values(by='Marcap', ascending=False)
+        
+        top_100 = df.head(100).copy()
+        top_100['Display'] = top_100['Name'] + " (" + top_100['Code'] + ")"
+        return top_100
+    except Exception as e:
+        print(f"Error fetching KOSPI 100: {e}")
+        return pd.DataFrame()
+
+def get_nasdaq_100_list():
+    """
+    Fetches NASDAQ 100 tickers (approximated by top 100 Market Cap from NASDAQ listing).
+    """
+    try:
+        df = fdr.StockListing('NASDAQ')
+        if 'Marcap' in df.columns:
+            df = df.sort_values(by='Marcap', ascending=False)
+        
+        top_100 = df.head(100).copy()
+        top_100['Display'] = top_100['Name'] + " (" + top_100['Symbol'] + ")"
+        return top_100
+    except Exception as e:
+        print(f"Error fetching NASDAQ 100: {e}")
+        return pd.DataFrame()
+
 # Label, Symbol, Source
 indices_config = [
     # ("KOSPI Index", "1001", "KRX_INDEX"), # Temporarily Disabled

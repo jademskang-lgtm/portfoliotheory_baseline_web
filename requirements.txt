@@ -8,3 +8,5 @@ finance-datareader
 matplotlib
 pykrx
 pyportfolioopt
+statsmodels
+scikit-learn
