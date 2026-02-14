@@ -25,6 +25,7 @@ import plotly.express as px
 import FinanceDataReader as fdr
 import yfinance as yf
 from pykrx import stock
+from pypfopt import risk_models
 from datetime import datetime, timedelta
 
 # Page Configuration
@@ -36,107 +37,16 @@ st.set_page_config(
 
 # --- Utilities & Data Cache ---
 
-@st.cache_data
-def get_kr_stock_list():
-    """Returns a curated list of Korean stocks by industry."""
-    data = {
-        'Code': [
-            '005930', '000660', # 반도체: 삼성전자, SK하이닉스
-            '005380', '000270', # 자동차: 현대차, 기아
-            '373220', '006400', # 2차전지: LG에너지솔루션, 삼성SDI
-            '207940', '068270', # 바이오: 삼성바이오로직스, 셀트리온
-            '105560', '055550', # 금융: KB금융, 신한지주
-            '035420', '035720', # 인터넷/플랫폼: NAVER, 카카오
-            '329180', '010140', # 조선: HD현대중공업, 삼성중공업
-            '097950', '003230', # 식품/음료: CJ제일제당, 삼양식품
-            '012450', '079550', # 방산: 한화에어로스페이스, LIG넥스원
-            '096770', '010950', # 에너지/화학: SK이노베이션, S-Oil
-            '000720', '028260', # 건설/인프라: 현대건설, 삼성물산
-            '017670', '030200', # 통신: SK텔레콤, KT
-        ],
-        'Name': [
-            '삼성전자', 'SK하이닉스',
-            '현대차', '기아',
-            'LG에너지솔루션', '삼성SDI',
-            '삼성바이오로직스', '셀트리온',
-            'KB금융', '신한지주',
-            'NAVER', '카카오',
-            'HD현대중공업', '삼성중공업',
-            'CJ제일제당', '삼양식품',
-            '한화에어로스페이스', 'LIG넥스원',
-            'SK이노베이션', 'S-Oil',
-            '현대건설', '삼성물산',
-            'SK텔레콤', 'KT'
-        ],
-        'Industry': [
-            '반도체', '반도체',
-            '자동차', '자동차',
-            '2차전지', '2차전지',
-            '바이오', '바이오',
-            '금융', '금융',
-            '인터넷/플랫폼', '인터넷/플랫폼',
-            '조선', '조선',
-            '식품/음료', '식품/음료',
-            '방산', '방산',
-            '에너지/화학', '에너지/화학',
-            '건설/인프라', '건설/인프라',
-            '통신', '통신'
-        ]
-    }
-    df = pd.DataFrame(data)
-    df['Display'] = df['Industry'] + " | " + df['Name'] + " (" + df['Code'] + ")"
-    return df[['Display', 'Code', 'Name']]
+from asset_config import get_kr_stock_list, get_us_stock_list, indices_config as shared_indices_config
+from database_manager import DatabaseManager
 
-@st.cache_data
-def get_us_stock_list():
-    """Returns a curated list of US stocks by industry."""
-    data = {
-        'Symbol': [
-            'NVDA', 'AAPL', # IT/반도체
-            'MSFT', 'GOOGL', # 소프트웨어
-            'JPM', 'BRK-B', # 금융
-            'UNH', 'LLY', # 헬스케어
-            'AMZN', 'WMT', # 소비재
-            'XOM', 'CVX', # 에너지
-            'RTX', 'LMT', # 항공/방산
-            'PG', 'KO', # 필수소비재
-            'ASML', 'AMAT', # 반도체 장비
-            'NFLX', 'DIS', # 엔터/미디어
-            'V', 'MA', # 결제/핀테크
-            'NUE', 'FCX' # 철강/광물
-        ],
-        'Name': [
-            'NVIDIA', 'Apple',
-            'Microsoft', 'Alphabet',
-            'JPMorgan', 'Berkshire Hathaway',
-            'UnitedHealth', 'Eli Lilly',
-            'Amazon', 'Walmart',
-            'Exxon Mobil', 'Chevron',
-            'RTX', 'Lockheed Martin',
-            'Procter & Gamble', 'Coca-Cola',
-            'ASML', 'Applied Materials',
-            'Netflix', 'Disney',
-            'Visa', 'Mastercard',
-            'Nucor', 'Freeport-McMoRan'
-        ],
-        'Industry': [
-            'IT/반도체', 'IT/반도체',
-            '소프트웨어', '소프트웨어',
-            '금융', '금융',
-            '헬스케어', '헬스케어',
-            '소비재', '소비재',
-            '에너지', '에너지',
-            '항공/방산', '항공/방산',
-            '필수소비재', '필수소비재',
-            '반도체 장비', '반도체 장비',
-            '엔터/미디어', '엔터/미디어',
-            '결제/핀테크', '결제/핀테크',
-            '철강/광물', '철강/광물'
-        ]
-    }
-    df = pd.DataFrame(data)
-    df['Display'] = df['Industry'] + " | " + df['Symbol'] + " - " + df['Name']
-    return df[['Display', 'Symbol', 'Name']]
+# --- Utilities & Data Cache ---
+
+def get_kr_stocks_cached():
+    return get_kr_stock_list()
+
+def get_us_stocks_cached():
+    return get_us_stock_list()
 
 @st.cache_data
 def fetch_price_data(tickers, start_date, end_date):
@@ -160,18 +70,47 @@ def fetch_price_data(tickers, start_date, end_date):
         name = ticker_info.get('name', symbol)
         source = ticker_info.get('source', 'AUTO')
         
-        # Check last available date in DB
+        # Check available date range in DB
         last_db_date = db.get_last_date(symbol)
+        first_db_date = db.get_first_date(symbol)
         
-        fetch_start = start_date
-        if last_db_date:
-            # If we have data up to X, we need X+1 onwards
-            fetch_start = last_db_date + timedelta(days=1)
+        should_fetch = False
+        final_fetch_start = start_date
+        # final_fetch_end is implicitly the 'end_date' parameter of this function
+        
+        if not last_db_date or not first_db_date:
+            # No data at all, fetch everything
+            should_fetch = True
+        else:
+            db_min_ts = pd.to_datetime(first_db_date)
+            db_max_ts = pd.to_datetime(last_db_date)
             
-        # Optimization: Fetch only if fetch_start is within required range
+            # Check for missing PAST data
+            if start_date < db_min_ts:
+                should_fetch = True
+                final_fetch_start = start_date # Need history
+                # The fetch will go up to the function's 'end_date', overwriting existing data if needed.
+            # Check for missing FUTURE data (only if not already fetching full range for past data)
+            elif end_date > db_max_ts:
+                should_fetch = True
+                # Start from existing end to optimize
+                final_fetch_start = db_max_ts + timedelta(days=1)
+                # The fetch will go up to the function's 'end_date'.
+                
+        if not should_fetch:
+            continue # No need to fetch for this ticker
+            
+        # Set fetch_start for the API calls
+        fetch_start = final_fetch_start
+        
+        # Optimization: If fetch_start is already beyond end_date, no need to fetch
         if fetch_start > end_date:
             continue
             
+        # Convert dates to string format for pykrx
+        curr_str_start = fetch_start.strftime("%Y%m%d")
+        curr_str_end = end_date.strftime("%Y%m%d") # Use the function's end_date
+        
         # Fetch Missing Data
         fetched_series = None
         try:
@@ -239,6 +178,23 @@ def fetch_price_data(tickers, start_date, end_date):
     # Forward fill to propagate last valid price for holidays (especially across KR/US markets)
     df_aligned = df_db.ffill()
     
+    # Check for assets with insufficient history
+    # We compare against start_date (Timestamp)
+    req_start_ts = pd.to_datetime(start_date)
+    
+    # Find first valid index for each asset
+    # Note: apply on DataFrame can be slow, but here N=53 is small
+    late_assets = []
+    
+    # Check each column
+    for col in df_aligned.columns:
+        valid_idx = df_aligned[col].first_valid_index()
+        if valid_idx and valid_idx > req_start_ts + timedelta(days=7): # 7 days buffer for holidays
+             late_assets.append(f"{col} (starts {valid_idx.date()})")
+    
+    if late_assets:
+        st.warning(f"⚠️ The following assets have insufficient history for the requested period, limiting the common start date:\n" + "\n".join([f"- {a}" for a in late_assets[:10]]) + ("\n...and more" if len(late_assets) > 10 else ""))
+
     # Drop rows at the beginning where data is missing (e.g. earlier start date than asset IPO or first alignment)
     df_aligned = df_aligned.dropna()
     
@@ -247,17 +203,28 @@ def fetch_price_data(tickers, start_date, end_date):
 # --- Sidebar ---
 st.sidebar.title("Asset Selection")
 
-# 1. Date Range
-start_date = st.sidebar.date_input("Start Date", datetime.now() - timedelta(days=365*3))
-end_date = st.sidebar.date_input("End Date", datetime.now())
+# 1. Date Range & Reference
+# lookback_period moved here as it defines the window for Tabs 1-3
+lookback_period = st.sidebar.number_input("Lookback Period (Days)", min_value=60, value=252, help="Days of past data to use for analysis (Tabs 1-3) relative to Reference Date.")
+ref_date = st.sidebar.date_input("Reference Date", datetime.now())
+
+# Calculate start_date internally to ensure enough history for backtest + lookback
+# We fetch 3 years or (lookback * 2) to be safe
+fetch_days = max(365 * 3, lookback_period * 2) 
+start_date = ref_date - timedelta(days=fetch_days)
+end_date = ref_date # End date is the reference date
+
+# Select All Option
+select_all = st.sidebar.checkbox("Select ALL Assets", value=False, help="Selects all available assets.")
 
 # 2. KR Stocks
 st.sidebar.subheader("Korean Stocks (KOSPI & KOSDAQ)")
-kr_stocks_df = get_kr_stock_list()
+kr_stocks_df = get_kr_stocks_cached()
 selected_kr_options = st.sidebar.multiselect(
     "Search & Select KR Stocks",
     options=kr_stocks_df['Display'].tolist(),
-    default=[]
+    default=kr_stocks_df['Display'].tolist() if select_all else [],
+    disabled=select_all
 )
 selected_kr_tickers = []
 for option in selected_kr_options:
@@ -266,11 +233,12 @@ for option in selected_kr_options:
 
 # 3. US Stocks
 st.sidebar.subheader("US Stocks (S&P 500 & Others)")
-us_stocks_df = get_us_stock_list()
+us_stocks_df = get_us_stocks_cached()
 selected_us_options = st.sidebar.multiselect(
     "Search & Select US Stocks",
     options=us_stocks_df['Display'].tolist() if not us_stocks_df.empty else [],
-    default=[]
+    default=us_stocks_df['Display'].tolist() if select_all else [],
+    disabled=select_all
 )
 selected_us_tickers = []
 for option in selected_us_options:
@@ -279,7 +247,7 @@ for option in selected_us_options:
         selected_us_tickers.append({'symbol': row['Symbol'], 'source': 'YF', 'name': row['Name']})
 
 # Custom US Input
-custom_us = st.sidebar.text_input("Add Custom US Tickers (comma separated, e.g. TSLA, NVDA)")
+custom_us = st.sidebar.text_input("Add Custom US Tickers (comma separated, e.g. TSLA, NVDA)", disabled=select_all)
 if custom_us:
     for t in custom_us.split(','):
         t = t.strip().upper()
@@ -290,29 +258,31 @@ if custom_us:
 # 4. Indices & Special Assets
 st.sidebar.subheader("Market Indices & Assets")
 
-indices_config = [
-    # Label, Symbol, Source
-    # ("KOSPI Index", "1001", "KRX_INDEX"), # Temporarily Disabled
-    # ("KOSDAQ Index", "2001", "KRX_INDEX"), # Temporarily Disabled
-    ("S&P 500 Index (ETF)", "SPY", "YF"), 
-    ("Gold (ETF)", "GLD", "YF"),
-    ("Real Estate (US REITs)", "VNQ", "YF"),
-    ("US Bond 10Y (ETF)", "IEF", "YF"),
-    ("US Bond 20Y (ETF)", "TLT", "YF"),
-]
+# Config from shared file
+indices_config = shared_indices_config
 
 selected_indices = []
 for label, symbol, source in indices_config:
-    if st.sidebar.checkbox(label, value=True if "S&P 500" in label else False):
+    if st.sidebar.checkbox(label, value=True if (select_all or "S&P 500" in label) else False, disabled=select_all):
         selected_indices.append({'symbol': symbol, 'source': source, 'name': label})
 
-# 5. Risk Info
+# 5. Risk Info & Strategy
 st.sidebar.subheader("Parameters")
 risk_free_rate = st.sidebar.number_input("Risk-Free Rate (%)", value=3.5, step=0.1) / 100
+selected_strategy = st.sidebar.selectbox(
+    "Optimization Strategy", 
+    ["Max Sharpe", "Risk Parity", "Maximum Diversification", "Minimum CVaR"],
+    help="Select the objective function for portfolio optimization."
+)
+risk_model = st.sidebar.selectbox(
+    "Risk Model",
+    ["Sample Covariance", "Ledoit-Wolf Shrinkage"],
+    help="Select the covariance estimation method. Ledoit-Wolf reduces noise in the covariance matrix."
+)
 
 # 6. Backtest Configuration
 st.sidebar.subheader("Backtest Configuration")
-lookback_period = st.sidebar.number_input("Lookback Period (Days)", min_value=60, value=252, help="Days of past data to use for optimization (e.g., 252 for 1 year)")
+# Lookback period is now global at top
 rebalance_freq = st.sidebar.selectbox("Rebalance Frequency", options=["Monthly (20 days)", "Quarterly (60 days)", "Yearly (252 days)"], index=1)
 
 rebalance_days_map = {
@@ -321,6 +291,13 @@ rebalance_days_map = {
     "Yearly (252 days)": 252
 }
 rebalance_days = rebalance_days_map[rebalance_freq]
+
+# Backtest Period
+bt_start_date = st.sidebar.date_input("Backtest Start Date", datetime.now() - timedelta(days=365))
+bt_end_date = st.sidebar.date_input("Backtest End Date", datetime.now())
+
+if bt_start_date >= bt_end_date:
+    st.sidebar.error("Backtest Start Date must be before End Date.")
 
 
 # --- Main Logic ---
@@ -335,8 +312,18 @@ df_prices = pd.DataFrame() # Initialize to avoid NameError
 if not all_assets:
     st.info("Please select assets to fetch to begin.")
 else:
+    # Calculate required fetch range covering both Analysis and Backtest
+    # Analysis Window: [ref_date - lookback, ref_date]
+    # Backtest Window: [bt_start_date - lookback, bt_end_date] (Need lookback for first rebalance)
+    
+    analysis_start = pd.to_datetime(ref_date) - timedelta(days=int(lookback_period) * 2) # *2 buffer
+    bt_start_needed = pd.to_datetime(bt_start_date) - timedelta(days=int(lookback_period) * 2)
+    
+    fetch_start = min(analysis_start, bt_start_needed)
+    fetch_end = max(pd.to_datetime(ref_date), pd.to_datetime(bt_end_date))
+
     with st.spinner("Fetching data..."):
-        df_fetched = fetch_price_data(all_assets, start_date, end_date)
+        df_fetched = fetch_price_data(all_assets, fetch_start, fetch_end)
         if not df_fetched.empty:
             df_prices = df_fetched
 
@@ -346,11 +333,126 @@ else:
     # Drop columns with too many NaNs to avoid calculation errors
     df_prices = df_prices.dropna(axis=1, how='all').dropna()
     
+    # --- Data Slicing for Tabs 1-3 ---
+    # Slice the last 'lookback_period' days for static analysis
+    # Ensure we don't slice if data is shorter than lookback
+    if len(df_prices) > lookback_period:
+        df_analysis = df_prices.iloc[-int(lookback_period):]
+    else:
+        df_analysis = df_prices
+    
+    st.caption(f"Analysis Window (Tabs 1-3): Last {len(df_analysis)} days ending {ref_date.strftime('%Y-%m-%d')}")
+
     if df_prices.shape[1] < 2:
         st.warning("Needs at least 2 valid asset columns for portfolio optimization.")
     else:
+        # --- Optimization Helper Function ---
+        def calculate_covariance(returns, method="Sample Covariance"):
+            """
+            Calculates covariance matrix based on selected method.
+            """
+            if method == "Ledoit-Wolf Shrinkage":
+                # CovarianceShrinkage requires a DataFrame
+                if not isinstance(returns, pd.DataFrame):
+                    returns = pd.DataFrame(returns)
+                cs = risk_models.CovarianceShrinkage(returns, frequency=252)
+                return cs.ledoit_wolf()
+            else:
+                return returns.cov() * 252
+
+        def optimize_portfolio(returns_df, strategy, rf_rate, risk_model="Sample Covariance"):
+            """
+            Optimizes portfolio weights based on the selected strategy.
+            strategies: 'Max Sharpe', 'Risk Parity', 'Maximum Diversification', 'Minimum CVaR'
+            """
+            n_assets = len(returns_df.columns)
+            mu = returns_df.mean() * 252
+            
+            # Use helper to calculate covariance
+            try:
+                cov = calculate_covariance(returns_df, risk_model)
+            except Exception as e:
+                # Fallback to sample covariance if shrinkage fails (e.g. not enough data)
+                # st.warning(f"Risk model failed: {e}. Falling back to sample covariance.")
+                cov = returns_df.cov() * 252
+            
+            # Constraints & Bounds
+            constraints = ({'type': 'eq', 'fun': lambda x: np.sum(x) - 1})
+            bounds = tuple((0, 1) for _ in range(n_assets))
+            init_guess = np.array([1/n_assets] * n_assets)
+            
+            try:
+                if strategy == "Max Sharpe":
+                    def neg_sharpe_ratio(weights, mean_returns, cov_matrix, risk_free_rate):
+                        p_ret = np.sum(mean_returns * weights)
+                        p_vol = np.sqrt(np.dot(weights.T, np.dot(cov_matrix, weights)))
+                        return -(p_ret - risk_free_rate) / p_vol
+                    
+                    result = sco.minimize(neg_sharpe_ratio, init_guess, args=(mu, cov, rf_rate),
+                                        method='SLSQP', bounds=bounds, constraints=constraints)
+                                        
+                elif strategy == "Risk Parity":
+                    # Risk Contribution = w_i * (Sigma * w)_i
+                    # Target Risk Contribution = Total Risk / N
+                    def risk_parity_obj(weights, cov_matrix):
+                        port_vol = np.sqrt(np.dot(weights.T, np.dot(cov_matrix, weights)))
+                        risk_contributions = weights * np.dot(cov_matrix, weights) / port_vol
+                        target_risk = port_vol / len(weights)
+                        return np.sum((risk_contributions - target_risk)**2)
+                        
+                    result = sco.minimize(risk_parity_obj, init_guess, args=(cov,),
+                                        method='SLSQP', bounds=bounds, constraints=constraints)
+
+                elif strategy == "Maximum Diversification":
+                    # Maximize Diversification Ratio = (w * vol_vec) / port_vol
+                    # Minimize -Ratio
+                    vol_vec = np.sqrt(np.diag(cov))
+                    def neg_diversification_ratio(weights, cov_matrix, vol_vector):
+                        w_avg_vol = np.dot(weights, vol_vector)
+                        port_vol = np.sqrt(np.dot(weights.T, np.dot(cov_matrix, weights)))
+                        return - (w_avg_vol / port_vol)
+                        
+                    result = sco.minimize(neg_diversification_ratio, init_guess, args=(cov, vol_vec),
+                                        method='SLSQP', bounds=bounds, constraints=constraints)
+
+                elif strategy == "Minimum CVaR":
+                    # Min CVaR 95% (expected loss of worst 5%)
+                    # Use historical simulation approach (approximation for SLSQP)
+                    # We minimize the average of the worst 5% returns of the portfolio
+                    def cvar_obj(weights, returns_data):
+                        # Calculate daily portfolio returns
+                        port_rets = returns_data.dot(weights)
+                        # Sort and take worst 5%
+                        cutoff_index = int(len(port_rets) * 0.05)
+                        if cutoff_index == 0: cutoff_index = 1
+                        worst_rets = port_rets.nsmallest(cutoff_index)
+                        # CVaR is negative of mean (since returns are negative in loss)
+                        # But we want to Minimize Loss (Maximize Return), so Minimize CVaR value.
+                        # Wait, CVaR is usually defined as a positive loss.
+                        # Here returns can be negative. We want to maximize the mean of the tail (make it less negative).
+                        # So Minimize - (Mean of Worst 5%)
+                        return -worst_rets.mean()
+                        
+                    result = sco.minimize(cvar_obj, init_guess, args=(returns_df,),
+                                        method='SLSQP', bounds=bounds, constraints=constraints)
+                else:
+                    return np.array([1/n_assets] * n_assets)
+
+                weights = result.x
+            except:
+                weights = np.array([1/n_assets] * n_assets)
+            
+            # Filter small weights (< 0.01%)
+            weights[weights < 0.0001] = 0.0
+            if np.sum(weights) > 0:
+                weights /= np.sum(weights)
+            else:
+                weights = np.array([1/n_assets] * n_assets)
+            
+            return weights
+
         # --- Backtest Engine ---
-        def backtest_portfolio(returns_df, lookback, rebalance_period, rf_rate):
+        def backtest_portfolio(returns_df, lookback, rebalance_period, rf_rate, strategy="Max Sharpe", risk_model="Sample Covariance"):
             """
             Simulates periodic rebalancing using ONLY past data (No Look-Ahead Bias).
             Returns:
@@ -383,26 +485,7 @@ else:
                 train_returns = returns_df.iloc[current_day - lookback : current_day]
                 
                 # 2. Optimize Weights
-                mu = train_returns.mean() * 252
-                cov = train_returns.cov() * 252
-                
-                # Max Sharpe Optimization
-                def neg_sharpe_ratio(weights, mean_returns, cov_matrix, risk_free_rate):
-                    p_ret = np.sum(mean_returns * weights)
-                    p_vol = np.sqrt(np.dot(weights.T, np.dot(cov_matrix, weights)))
-                    return -(p_ret - risk_free_rate) / p_vol
-
-                constraints = ({'type': 'eq', 'fun': lambda x: np.sum(x) - 1})
-                bounds = tuple((0, 1) for _ in range(n_assets))
-                init_guess = n_assets * [1. / n_assets,]
-                
-                try:
-                    result = sco.minimize(neg_sharpe_ratio, init_guess, args=(mu, cov, rf_rate),
-                                        method='SLSQP', bounds=bounds, constraints=constraints)
-                    weights = result.x
-                except:
-                    # Fallback to equal weights if optimization fails
-                    weights = np.array([1/n_assets] * n_assets)
+                weights = optimize_portfolio(train_returns, strategy, rf_rate, risk_model)
                 
                 # Record weights
                 weights_record.append(weights)
@@ -432,27 +515,30 @@ else:
             return backtest_res_df, weights_df, None
 
         # --- Tabs ---
+        # --- Tabs ---
         tab1, tab2, tab3, tab4 = st.tabs(["Asset Analysis", "Efficient Frontier", "Portfolio Optimization", "Backtest Results"])
 
         with tab1:
             st.subheader(f"Price History (Normalized) - {len(all_assets)} Assets")
-            norm_data = df_prices / df_prices.iloc[0] * 100
+            # For Price History chart, we still show the sliced window content to match analysis
+            norm_data = df_analysis / df_analysis.iloc[0] * 100
             st.line_chart(norm_data)
             
             st.subheader("Correlation Matrix")
-            daily_returns = df_prices.pct_change().dropna()
-            corr = daily_returns.corr()
+            # Use on-the-fly calculation based on df_analysis
+            daily_returns_analysis = df_analysis.pct_change().dropna()
+            corr = daily_returns_analysis.corr()
+                
             fig_corr = px.imshow(corr, text_auto=True, aspect="auto", color_continuous_scale='RdBu_r')
             st.plotly_chart(fig_corr)
 
         with tab2:
-            st.subheader("Efficient Frontier (Static - Full Date Range)")
+            st.subheader("Efficient Frontier (Static Analysis Window)")
             
-            daily_returns = df_prices.pct_change().dropna()
-            mean_returns = daily_returns.mean() * 252
-            cov_matrix = daily_returns.cov() * 252
-            
-            n_assets_sim = len(daily_returns.columns)
+            daily_returns_analysis = df_analysis.pct_change().dropna()
+            mean_returns = daily_returns_analysis.mean() * 252
+            cov_matrix = daily_returns_analysis.cov() * 252
+            n_assets_sim = len(daily_returns_analysis.columns)
             
             # Simulation
             num_portfolios = 5000
@@ -502,27 +588,17 @@ else:
             st.plotly_chart(fig)
 
         with tab3:
-            st.subheader("Static Optimization (Using Entire Period)")
-            st.info("This tab calculates ONE optimal portfolio using the entire selected date range. For dynamic changes over time, see the 'Backtest Results' tab.")
+            st.subheader("Static Optimization (Analysis Window)")
+            st.info(f"Optimizing based on the Lookback Period ({lookback_period} days) ending on {ref_date.strftime('%Y-%m-%d')}.")
             
-            daily_returns = df_prices.pct_change().dropna()
-            mean_returns = daily_returns.mean() * 252
-            cov_matrix = daily_returns.cov() * 252
-            
-            n_assets_opt = len(daily_returns.columns)
-
-            def neg_sharpe(weights):
-                p_ret = np.sum(mean_returns * weights)
-                p_vol = np.sqrt(np.dot(weights.T, np.dot(cov_matrix, weights)))
-                return -(p_ret - risk_free_rate) / p_vol
-            
-            constraints = ({'type': 'eq', 'fun': lambda x: np.sum(x) - 1})
-            bounds = tuple((0, 1) for _ in range(n_assets_opt))
-            init_guess = n_assets_opt * [1. / n_assets_opt,]
+            daily_returns_analysis = df_analysis.pct_change().dropna()
+            mean_returns = daily_returns_analysis.mean() * 252
+            cov_matrix = daily_returns_analysis.cov() * 252
+            n_assets_opt = len(daily_returns_analysis.columns)
             
             try:
-                opt_results = sco.minimize(neg_sharpe, init_guess, method='SLSQP', bounds=bounds, constraints=constraints)
-                opt_weights = opt_results.x
+                # Use helper function
+                opt_weights = optimize_portfolio(pd.DataFrame(daily_returns_analysis), selected_strategy, risk_free_rate, risk_model)
             except:
                 opt_weights = np.array([1/n_assets_opt] * n_assets_opt)
             
@@ -531,64 +607,97 @@ else:
                 'Weight': opt_weights
             }).sort_values(by='Weight', ascending=False)
             
+            # Filter zero weights for display
+            df_weights_display = df_weights[df_weights['Weight'] > 0]
+            
             col1, col2 = st.columns([1, 2])
             with col1:
-                st.dataframe(df_weights.style.format({'Weight': '{:.2%}'}), hide_index=True)
+                st.dataframe(df_weights_display.style.format({'Weight': '{:.2%}'}), hide_index=True)
             with col2:
-                fig_pie = px.pie(df_weights, values='Weight', names='Asset', title="Portfolio Allocation")
+                fig_pie = px.pie(df_weights_display, values='Weight', names='Asset', title="Portfolio Allocation")
                 st.plotly_chart(fig_pie, use_container_width=True)
 
         with tab4:
             st.subheader("Backtest Performance (Walk-Forward Optimization)")
-            st.write(f"**Strategy**: Rebalance every {rebalance_days} days | Lookback: {lookback_period} days | Objective: Max Sharpe Ratio")
+            st.write(f"**Strategy**: Rebalance every {rebalance_days} days | Lookback: {lookback_period} days | Objective: {selected_strategy}")
+            st.caption(f"Backtest Period: {bt_start_date} to {bt_end_date}")
             
-            daily_returns = df_prices.pct_change().dropna()
+            # Slice for Backtest: [bt_start_date - lookback, bt_end_date]
+            # We need lookback days BEFORE bt_start_date to calculate the first rebalance weights AT bt_start_date
+            bt_slice_start = pd.to_datetime(bt_start_date) - timedelta(days=int(lookback_period) * 2) # Buffer
             
+            # Ensure slicing doesn't go out of bounds of fetched data
+            df_bt = df_prices.loc[df_prices.index <= pd.to_datetime(bt_end_date)]
+            df_bt = df_bt.loc[df_bt.index >= bt_slice_start]
+            
+            daily_returns = df_bt.pct_change().dropna()
+            
+            # Further refinement: We want the backtest output to START at bt_start_date
+            # The backtest_portfolio function handles "lookback" internally. 
+            # If we pass data starting from (bt_start - lookback), the first rebalance happens at `lookback` index (which is ~bt_start)
+            
+            # Let's find the index location closest to (bt_start_date - lookback)
+            # Actually, `backtest_portfolio` iterates from `lookback` to end.
+            # So if we want the first result at `bt_start_date`, we should provide data starting at `bt_start_date - lookback`.
+            
+            target_start_idx = df_bt.index.searchsorted(pd.to_datetime(bt_start_date))
+            # We need `lookback` days before this target index effectively.
+            # Simpler approach: Just pass the whole `daily_returns` from the sliced df_bt, 
+            # and rely on the fact that we sliced it reasonably. 
+            # But specific start date control is tricky with simple slicing.
+            # Let's trust `backtest_portfolio` logic: it starts at `lookback`.
+            # So if input data starts at T, first rebalance is at T + lookback.
+            # We want first rebalance at `bt_start_date`.
+            # So Input Data Start should be approx `bt_start_date - lookback`.
+            
+            # Re-slice strictly:
+            req_start = pd.to_datetime(bt_start_date) - timedelta(days=int(lookback_period) + 5) # +5 for weekend buffer
+            daily_returns = df_prices.loc[(df_prices.index >= req_start) & (df_prices.index <= pd.to_datetime(bt_end_date))].pct_change().dropna()
+
             if len(daily_returns) < lookback_period + 1:
-                st.warning(f"Not enough data ({len(daily_returns)} days) for lookback period ({lookback_period} days). Please extend the date range.")
+                st.warning(f"Not enough data ({len(daily_returns)} days) for lookback period ({lookback_period} days) within the selected backtest range. Please extend the Backtest data fetch range or check data availability.")
             else:
-                with st.spinner("Running backtest..."):
-                    bt_res, bt_weights, err = backtest_portfolio(daily_returns, int(lookback_period), int(rebalance_days), risk_free_rate)
+                with st.spinner(f"Running backtest ({selected_strategy} | {risk_model})..."):
+                    bt_res, bt_weights, err = backtest_portfolio(daily_returns, int(lookback_period), int(rebalance_days), risk_free_rate, selected_strategy, risk_model)
                 
                 if err:
                     st.error(err)
                 elif bt_res is not None:
-                    # Cumulative Returns
-                    # 1. Strategy
-                    bt_cum_ret = (1 + bt_res).cumprod()
-                    bt_cum_ret.columns = ['Backtest Strategy']
+                    # Truncate results to match requested user start date exactly (for display)
+                    bt_res = bt_res.loc[bt_res.index >= pd.to_datetime(bt_start_date)]
                     
-                    # 2. Equal Weight Benchmark
-                    n_assets_bench = len(daily_returns.columns)
-                    eq_weights = np.array([1/n_assets_bench] * n_assets_bench)
-                    benchmark_ret = daily_returns.dot(eq_weights)
-                    benchmark_ret = benchmark_ret.loc[bt_res.index]
-                    eq_bench_cum_ret = (1 + benchmark_ret).cumprod()
-                    eq_bench_cum_ret.name = 'Equal Weight Benchmark'
-                    
-                    # 3. S&P 500 Benchmark (SPY)
-                    spy_cum_ret = None
-                    try:
-                        # Check if SPY is already in data
-                        spy_col = [col for col in df_prices.columns if "SPY" in col or "S&P 500" in col]
-                        if spy_col:
-                            spy_ret = daily_returns[spy_col[0]].loc[bt_res.index]
-                            spy_cum_ret = (1 + spy_ret).cumprod()
-                            spy_cum_ret.name = 'S&P 500 (SPY)'
-                        else:
-                            # Fetch SPY if missing
+                    if bt_res.empty:
+                        st.warning("Backtest result is empty after date filtering. Adjust dates.")
+                    else:
+                        # Cumulative Returns
+                        # 1. Strategy
+                        bt_cum_ret = (1 + bt_res).cumprod()
+                        bt_cum_ret.columns = ['Backtest Strategy']
+                        
+                        # 2. Equal Weight Benchmark
+                        # Re-calculate benchmark on the exact same sliced index
+                        sliced_returns = daily_returns.loc[bt_res.index] # Align with truncated result
+                        
+                        n_assets_bench = len(sliced_returns.columns)
+                        eq_weights = np.array([1/n_assets_bench] * n_assets_bench)
+                        benchmark_ret = sliced_returns.dot(eq_weights)
+                        eq_bench_cum_ret = (1 + benchmark_ret).cumprod()
+                        eq_bench_cum_ret.name = 'Equal Weight Benchmark'
+                        
+                        # 3. S&P 500 Benchmark (SPY)
+                        spy_cum_ret = None
+                        try:
+                            # Fetch or use existing SPY
                             spy_df = pd.DataFrame()
                             try:
-                                spy_df = yf.download("SPY", start=start_date, end=end_date, progress=False)
+                                spy_df = yf.download("SPY", start=fetch_start, end=fetch_end, progress=False) # Use global fetch dates
                             except:
                                 pass
                             
-                            # Fallback to FDR
                             if spy_df.empty:
-                                try:
-                                    spy_df = fdr.DataReader("SPY", start=start_date, end=end_date)
-                                except:
-                                    pass
+                                try: # Fallback FDR
+                                     spy_df = fdr.DataReader("SPY", start=fetch_start, end=fetch_end)
+                                except: pass
 
                             if not spy_df.empty:
                                 if isinstance(spy_df.columns, pd.MultiIndex):
@@ -597,12 +706,12 @@ else:
                                     spy_series = spy_df['Adj Close'] if 'Adj Close' in spy_df else spy_df['Close']
                                 
                                 spy_ret = spy_series.pct_change().dropna()
-                                # Align dates
+                                # Align dates with truncated bt_res
                                 spy_ret = spy_ret.reindex(bt_res.index).fillna(0)
                                 spy_cum_ret = (1 + spy_ret).cumprod()
                                 spy_cum_ret.name = 'S&P 500 (SPY)'
-                    except Exception as e:
-                        st.warning(f"Could not fetch SPY benchmark: {e}")
+                        except Exception as e:
+                            st.warning(f"Could not fetch SPY benchmark: {e}")
 
                     # Combine
                     dfs_to_concat = [bt_cum_ret, eq_bench_cum_ret]

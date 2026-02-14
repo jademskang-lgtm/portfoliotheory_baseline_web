@@ -7,3 +7,4 @@ plotly
 finance-datareader
 matplotlib
 pykrx
+pyportfolioopt

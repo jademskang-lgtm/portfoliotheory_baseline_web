@@ -23,6 +23,15 @@ class DatabaseManager:
         """)
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_date ON prices (date)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_ticker ON prices (ticker)")
+        
+        # Pre-calculation results table
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS precalc_results (
+                key TEXT PRIMARY KEY,
+                value TEXT,
+                updated_at TEXT
+            )
+        """)
         conn.commit()
         conn.close()
 
@@ -31,6 +40,18 @@ class DatabaseManager:
         conn = self._get_connection()
         cursor = conn.cursor()
         cursor.execute("SELECT MAX(date) FROM prices WHERE ticker = ?", (ticker,))
+        result = cursor.fetchone()
+        conn.close()
+        
+        if result and result[0]:
+            return datetime.strptime(result[0], "%Y-%m-%d").date()
+        return None
+
+    def get_first_date(self, ticker):
+        """Returns the earliest available date for a specific ticker as a datetime.date object."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT MIN(date) FROM prices WHERE ticker = ?", (ticker,))
         result = cursor.fetchone()
         conn.close()
         
@@ -109,3 +130,26 @@ class DatabaseManager:
         df_pivoted = df.pivot(index='date', columns='ticker', values='price')
         
         return df_pivoted
+
+    def save_precalc(self, key, data_json):
+        """Saves a JSON string to the precalc_results table."""
+        conn = self._get_connection()
+        updated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO precalc_results (key, value, updated_at) VALUES (?, ?, ?)",
+                (key, data_json, updated_at)
+            )
+        conn.close()
+
+    def load_precalc(self, key):
+        """Loads a JSON string from the precalc_results table."""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT value FROM precalc_results WHERE key = ?", (key,))
+        result = cursor.fetchone()
+        conn.close()
+        
+        if result and result[0]:
+            return result[0]
+        return None
