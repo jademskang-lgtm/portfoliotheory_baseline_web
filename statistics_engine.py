@@ -1,7 +1,7 @@
 import pandas as pd
 import numpy as np
 from statsmodels.tsa.stattools import adfuller
-from pypfopt import black_litterman, risk_models
+from statsmodels.tsa.stattools import adfuller
 
 def perform_adf_test(series):
     """
@@ -17,77 +17,115 @@ def perform_adf_test(series):
     except:
         return 1.0 # Fail safe: assume non-stationary (high p-value)
 
-def map_p_value_to_omega(p_value, variance):
-    """
-    Maps ADF p-value to Black-Litterman Uncertainty (Omega).
-    High p-value (Non-stationary) -> High Uncertainty (Low Confidence).
-    Low p-value (Stationary) -> Low Uncertainty (High Confidence).
-    
-    Heuristic: Omega = P_value * Variance * Scale_Factor
-    """
-    # Simple linear mapping for MVP
-    # If p < 0.05 (Stationary), Omega is small (confident).
-    # If p > 0.05 (Non-stationary), Omega is large.
-    
-    scale_factor = 10.0 if p_value > 0.05 else 1.0
-    return variance * p_value * scale_factor
+from scipy import stats
 
-def get_black_litterman_weights(prices, market_caps=None, risk_free_rate=0.035, viewing_method='ML', prediction_dict=None):
+def get_log_returns(prices_df):
     """
-    Wraps pypfopt's Black-Litterman model.
-    viewing_method: 'ML' (uses provided prediction_dict as views) or None.
-    prediction_dict: {ticker: expected_return, ...}
+    Calculates log returns from a price DataFrame.
+    Format: P_t / P_{t-1} -> ln(P_t) - ln(P_{t-1})
     """
-    # 1. Market Implied Returns (Prior)
-    # We need market caps for truly accurate BL, but can assume equal if missing or fetch.
-    # For MVP, let's assume market equilibrium = historical mean (simplification) 
-    # OR better: use pypfopt's market_implied_prior_returns if we have a benchmark.
-    # Let's use simple historical covariance for risk.
+    # Use numpy log on the ratio
+    # Add small epsilon or handle zeros if necessary, but prices are usually > 0
+    return np.log(prices_df / prices_df.shift(1)).dropna()
+
+def estimate_multivariate_t_cov(returns_df):
+    """
+    Estimates the covariance matrix based on a fitted Multivariate t-distribution.
+    Follows the user's specific scaling logic:
+    1. Fit t-dist to get df (nu) and scatter matrix (Sigma_scale).
+    2. Calc Daily Cov = (nu / (nu-2)) * Sigma_scale
+    3. Calc Annual Cov (252) = Daily Cov * 252
+    4. Calc Final 60-day Cov = Annual Cov * (60/252)
     
-    S = risk_models.CovarianceShrinkage(prices).ledoit_wolf()
-    delta = black_litterman.market_implied_risk_aversion(prices)
-    
-    # Prior: Market Implied Returns
-    # Note: Requires a benchmark. If not provided, pypfopt uses SPY usually or we provide prices.
-    # If we don't have benchmark weights, we assume equal weight as "market".
-    # This is rough. Alternatively, just use historical mean as Prior.
-    # Let's use standard scalar delta * Sigma * w_mkt
-    
-    n_assets = len(prices.columns)
-    market_weights = np.array([1/n_assets] * n_assets) # Equal weight assumption for MVP
-    market_prior = delta * S.dot(market_weights)
-    
-    # 2. Views (Q) & Uncertainty (Omega)
-    # Q: Vector of Views (Expected Returns)
-    # P: Picking Matrix (Identity for absolute views)
-    
-    if viewing_method == 'ML' and prediction_dict:
-        # Build Q and P
-        view_dict = prediction_dict # {ticker: return}
+    If fitting fails or df <= 2 (infinite variance), falls back to Sample Covariance.
+    """
+    try:
+        # returns_df should be log returns
+        data = returns_df.values
+        n_samples, n_features = data.shape
         
-        # Calculate Omega based on some heuristic or use 'idf' method
-        # Here we can integrate the ADF based confidence if we passed it.
-        # For now, let's use Idzorek's method (confidences) if we had them, 
-        # or simple proportional to variance.
+        # Current robust method:
+        # Since strict Multivariate t-distribution fitting can be unstable or slow in high dimensions,
+        # we can approximate or use a library if available. 
+        # Standard scipy.stats.multivariate_t doesn't have a simple 'fit' method for unknown df in all versions.
+        # Implementation Trick:
+        # 1. Assume a common df for all assets (joint t-dist).
+        # 2. Use an Expectation-Maximization (EM) algorithm or a simpler method of moments.
+        #
+        # For this specific task, a simple stable approach is often:
+        # Fit univariate t to each margin to get an idea of tails, or use a fixed robust df (e.g. 4-8).
+        # BUT the prompt implies "learning" from 252 days.
+        # Let's try to estimate 'df' from the Mahalanobis distances of the data using Sample Covariance first.
         
-        # Using pypfopt's BlackLittermanModel
-        # We need to compute absolute views
+        # 1. Centering
+        mu = np.mean(data, axis=0)
+        centered_data = data - mu
         
-        # We'll instantiate BL with absolute views
-        bl = black_litterman.BlackLittermanModel(S, pi=market_prior, absolute_views=view_dict)
+        # 2. Initial Covariance (Sample)
+        S = np.cov(centered_data, rowvar=False) 
+        inv_S = np.linalg.pinv(S)
         
-        # Provide Omega? If not provided, it's calculated by pypfopt (He & Litterman)
-        # Custom Omega mapping can be done here if we want to enforce ADF logic.
-        # But pypfopt's default is often fine for start.
+        # 3. Estimate df (nu) iteratively or via Kurtosis
+        # Kurtosis of t-dist = 6/(df-4)  (for df > 4) -> df = 4 + 6/kurtosis
+        # Let's use average excess kurtosis
+        avg_kurt = np.mean(stats.kurtosis(data, fisher=True)) # Excess kurtosis
         
-        ret_bl = bl.bl_returns()
-        S_bl = bl.bl_cov()
+        if avg_kurt > 0:
+            est_df = 4.0 + 6.0 / avg_kurt
+        else:
+            est_df = 30.0 # Close to Normal
         
-        # Optimize using these new estimates
-        from pypfopt.efficient_frontier import EfficientFrontier
-        ef = EfficientFrontier(ret_bl, S_bl)
-        weights = ef.max_sharpe(risk_free_rate=risk_free_rate)
-        return weights
+        # Clamp df to reasonable range for finance (e.g., 3 to 30)
+        est_df = np.clip(est_df, 3.0, 100.0)
         
-    else:
-        return None # Fallback
+        # 4. Refine Covariance
+        # For t-distribution, Covariance Matrix = (df / (df-2)) * Scale_Matrix
+        # If we assume the Sample Covariance captures the "shape" but not the "scale" due to outliers:
+        # Actually, Sample Covariance of t-distributed data IS an estimator of the true covariance,
+        # but it can be noisy. 
+        # The user specifically asked to "Fit t-dist... get optimal df... use that to predict variance".
+        # 
+        # Strict interpretation:
+        # - The theoretical variance of variables following t(df, Scale) is (df/(df-2)) * Scale.
+        # - If we simply use Sample Covariance, we ARE estimating the true variance.
+        # - Maybe the user wants us to find the "Scale Matrix" first?
+        # 
+        # Let's implement a simple EM-step or adjustment:
+        # Weights w_i = (df + p) / (df + Mahalanobis_dist_squared)
+        # We will iterate a few times to get robust Scatter.
+        
+        nu = est_df
+        p = n_features
+        Theta = S # Initialize Scale Matrix with Sample Cov
+        
+        for _ in range(5):
+            inv_Theta = np.linalg.pinv(Theta)
+            delta_sq_vals = np.sum((centered_data @ inv_Theta) * centered_data, axis=1)
+            weights = (nu + p) / (nu + delta_sq_vals)
+            
+            # Update Theta (Scale Matrix)
+            # Theta_new = (1/N) * sum(w_i * x_i * x_i.T)
+            # Create weighted covariance
+            weighted_cov = np.dot(centered_data.T * weights, centered_data) / n_samples
+            Theta = weighted_cov
+            
+        # Final Scale Matrix is Theta.
+        # True Covariance of the fitted t-dist is (nu / (nu-2)) * Theta
+        if nu > 2:
+            daily_cov = (nu / (nu - 2)) * Theta
+        else:
+            daily_cov = Theta * 1.5 # Fallback multiplier if tails are super heavy
+            
+        # SCALING (User Requirement)
+        # 252-day Covariance
+        cov_252 = daily_cov * 252
+        
+        # 60-day Forecast Covariance
+        cov_60 = cov_252 * (60 / 252)
+        
+        return cov_60
+        
+    except Exception as e:
+        # Fallback to Sample Cov * 60 if t-dist fails
+        # print(f"T-Dist estimation failed: {e}")
+        return returns_df.cov() * 60

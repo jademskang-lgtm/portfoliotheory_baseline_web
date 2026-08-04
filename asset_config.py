@@ -1,4 +1,5 @@
 import pandas as pd
+import FinanceDataReader as fdr
 
 def get_kr_stock_list():
     """Returns a curated list of Korean stocks by industry."""
@@ -100,24 +101,68 @@ def get_us_stock_list():
     df['Display'] = df['Industry'] + " | " + df['Symbol'] + " - " + df['Name']
     return df[['Display', 'Symbol', 'Name']]
 
-import FinanceDataReader as fdr
+# Curated Top KOSPI Market Cap Stocks Fallback
+KOSPI_100_FALLBACK_DATA = [
+    ('005930', '삼성전자'), ('000660', 'SK하이닉스'), ('373220', 'LG에너지솔루션'), 
+    ('207940', '삼성바이오로직스'), ('005380', '현대차'), ('000270', '기아'), 
+    ('068270', '셀트리온'), ('105560', 'KB금융'), ('055550', '신한지주'),
+    ('035420', 'NAVER'), ('005490', 'POSCO홀딩스'), ('028260', '삼성물산'),
+    ('012330', '현대모비스'), ('000810', '삼성화재'), ('035720', '카카오'),
+    ('010130', '고려아연'), ('066570', 'LG전자'), ('003550', 'LG'),
+    ('086790', '하나금융지주'), ('015760', '한국전력'), ('010950', 'S-Oil'),
+    ('006400', '삼성SDI'), ('032830', '삼성생명'), ('011200', 'HMM'),
+    ('009150', '삼성전기'), ('329180', 'HD현대중공업'), ('018260', '삼성SDS'),
+    ('010140', '삼성중공업'), ('012450', '한화에어로스페이스'), ('079550', 'LIG넥스원'),
+    ('096770', 'SK이노베이션'), ('090430', '아모레퍼시픽'), ('024110', '기업은행'),
+    ('030200', 'KT'), ('017670', 'SK텔레콤'), ('000150', '두산에너빌리티'),
+    ('259960', '크래프톤'), ('352820', '하이브'), ('267250', 'HD현대일렉트릭'),
+    ('009830', '한화솔루션'), ('011070', 'LG이노텍'), ('004020', '현대제철'),
+    ('097950', 'CJ제일제당'), ('003230', '삼양식품'), ('000720', '현대건설'),
+    ('005935', '삼성전자우'), ('034730', 'SK'), ('000815', '삼성화재우'),
+    ('001040', 'CJ'), ('005830', 'DB손해보험'), ('000100', '유한양행'),
+    ('033780', 'KT&G'), ('000210', 'DL'), ('011170', '롯데케미칼'),
+    ('004990', '롯데지주'), ('001450', '현대해상'), ('003470', '유안타증권'),
+    ('078930', 'GS'), ('000880', '한화'), ('001570', '금양')
+]
+
+def _get_fallback_kospi_df(limit):
+    rows = []
+    for code, name in KOSPI_100_FALLBACK_DATA[:limit]:
+        c_str = str(code).zfill(6)
+        rows.append({'Code': c_str, 'Name': name, 'Display': f"{name} ({c_str})"})
+    return pd.DataFrame(rows)
+
+def get_kospi_50_list():
+    """
+    Fetches top 50 KOSPI tickers by market cap using FinanceDataReader with fallback.
+    """
+    try:
+        df = fdr.StockListing('KOSPI')
+        if not df.empty and 'Marcap' in df.columns:
+            df = df.sort_values(by='Marcap', ascending=False)
+            top_50 = df.head(50).copy()
+            top_50['Code'] = top_50['Code'].astype(str).str.zfill(6)
+            top_50['Display'] = top_50['Name'] + " (" + top_50['Code'] + ")"
+            return top_50
+    except Exception as e:
+        pass
+    return _get_fallback_kospi_df(50)
 
 def get_kospi_100_list():
     """
-    Fetches KOSPI 100 tickers using FinanceDataReader.
+    Fetches KOSPI 100 tickers using FinanceDataReader with fallback.
     """
     try:
-        # FDR 'KOSPI' listing usually provides 'Marcap'. Sort and take top 100.
         df = fdr.StockListing('KOSPI')
-        if 'Marcap' in df.columns:
+        if not df.empty and 'Marcap' in df.columns:
             df = df.sort_values(by='Marcap', ascending=False)
-        
-        top_100 = df.head(100).copy()
-        top_100['Display'] = top_100['Name'] + " (" + top_100['Code'] + ")"
-        return top_100
+            top_100 = df.head(100).copy()
+            top_100['Code'] = top_100['Code'].astype(str).str.zfill(6)
+            top_100['Display'] = top_100['Name'] + " (" + top_100['Code'] + ")"
+            return top_100
     except Exception as e:
-        print(f"Error fetching KOSPI 100: {e}")
-        return pd.DataFrame()
+        pass
+    return _get_fallback_kospi_df(100)
 
 def get_nasdaq_100_list():
     """

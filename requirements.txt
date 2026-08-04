@@ -10,3 +10,4 @@ pykrx
 pyportfolioopt
 statsmodels
 scikit-learn
+arch
